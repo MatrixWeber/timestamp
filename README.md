@@ -6,8 +6,11 @@ CLI-basierte Zeiterfassung mit SQLite-Backend, Rich-TUI und Excel-Export.
 
 Über **Mehrere Tage erfassen** im Dashboard oder in der Monatsansicht lässt sich
 ein Zeitraum **von/bis einschließlich** eintragen. Unterstützt werden Arbeit,
-Urlaub, Krank, Gleittag und Dienstreise. Wochenenden und konfigurierte Feiertage
-werden automatisch ausgelassen, auch über Monats- und Jahresgrenzen hinweg.
+Urlaub, Krank, Gleittag und Dienstreise. Arbeitszeit kann auch an Wochenenden
+und Feiertagen erfasst werden. Bei Abwesenheiten werden Wochenenden und
+konfigurierte Feiertage automatisch ausgelassen, auch über Monats- und
+Jahresgrenzen hinweg. Der Buß- und Bettag gilt in Bayern für die Zeiterfassung
+als normaler Arbeitstag.
 
 Für einzelne, nicht zusammenhängende Tage in der Monatsansicht **Mehrere Tage
 auswählen** aktivieren und die gewünschten Checkboxen markieren. Die Checkbox im
@@ -78,7 +81,7 @@ stamp config set <key> <value>        Config ändern
 
 | Schlüssel | Default | Beschreibung |
 |---|---|---|
-| `target_hours` | 8.0 | Soll-Stunden/Tag |
+| `target_hours` | 8.0 | Soll-Stunden/Tag; am 24.12. und 31.12. gelten jährlich 4 Stunden |
 | `default_pause` | 0.75 | Pause in Stunden |
 | `vacation_days` | 30 | Urlaubstage/Jahr |
 | `federal_state` | BY | Bundesland (Feiertage) |

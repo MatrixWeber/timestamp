@@ -136,7 +136,11 @@ export default function BatchEntryModal({ dates, onCancel, onSaved }: {
       <div ref={dialog} className="modal batch-modal" role="dialog" aria-modal="true"
            aria-labelledby="batch-title" onClick={event => event.stopPropagation()}>
         <h2 className="modal-title" id="batch-title">Mehrere Tage erfassen</h2>
-        <p className="batch-hint">Wochenenden und Feiertage werden automatisch ausgelassen.</p>
+        <p className="batch-hint">
+          {type === 'WORK'
+            ? 'Arbeitszeiten können auch an Wochenenden und Feiertagen erfasst werden.'
+            : 'Wochenenden und Feiertage werden bei Abwesenheiten automatisch ausgelassen.'}
+        </p>
         <form onSubmit={submit}>
           <fieldset className="modal-fields batch-fields" disabled={busy}>
             {dates === null ? (
@@ -195,7 +199,9 @@ export default function BatchEntryModal({ dates, onCancel, onSaved }: {
               Ein leerer Hinweis entfernt vorhandene Hinweise.</p>
             {preview && (
               <section className="batch-preview" aria-labelledby="batch-preview-title">
-                <h3 ref={previewHeading} tabIndex={-1} id="batch-preview-title">Vorschau: {preview.dates.length} Arbeitstage</h3>
+                <h3 ref={previewHeading} tabIndex={-1} id="batch-preview-title">
+                  Vorschau: {preview.dates.length} {type === 'WORK' ? 'Tage' : 'Arbeitstage'}
+                </h3>
                 <details>
                   <summary>Betroffene Tage anzeigen</summary>
                   <ul className="batch-date-list">{preview.dates.map(day => <li key={day}>{displayDate(day)}</li>)}</ul>

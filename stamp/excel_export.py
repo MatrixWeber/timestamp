@@ -11,7 +11,7 @@ from openpyxl.utils import get_column_letter
 
 from stamp.db import get_session, Stamp, get_config_float, get_config_int, get_config
 from stamp.holidays import get_holidays_for_year
-from stamp.service import get_year, get_vacation_balance, get_overtime_total
+from stamp.service import get_target_hours, get_year, get_vacation_balance, get_overtime_total
 
 WEEKDAYS_DE = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
 MONTHS_DE = [
@@ -70,7 +70,7 @@ def export_excel(year: int | None = None, output_path: str | None = None) -> Pat
         output_path = f"Stundenschreibung{year}.xlsx"
     output = Path(output_path)
 
-    target_hours = get_config_float("target_hours")
+    default_target_hours = get_config_float("target_hours")
     default_pause = get_config_float("default_pause")
     holidays = get_holidays_for_year(year)
 
@@ -110,16 +110,18 @@ def export_excel(year: int | None = None, output_path: str | None = None) -> Pat
 
         for day_num in range(1, num_days + 1):
             day = date(year, month, day_num)
+            target_hours = get_target_hours(day, default_target_hours)
             wd = WEEKDAYS_DE[day.weekday()]
             is_weekend = day.weekday() >= 5
             is_holiday = day in holidays
 
             entry = entry_map.get(day)
+            recorded_work = bool(entry and entry.type == "WORK" and entry.stamp_in)
 
             ws.cell(row=row_idx, column=1, value=day_num)
             ws.cell(row=row_idx, column=2, value=wd)
 
-            if is_weekend:
+            if is_weekend and not recorded_work:
                 # Wochenende: alles 0, grau
                 for col in range(3, 9):
                     ws.cell(row=row_idx, column=col, value=0)
@@ -127,7 +129,7 @@ def export_excel(year: int | None = None, output_path: str | None = None) -> Pat
                     ws.cell(row=row_idx, column=col).fill = GREY_FILL
                     ws.cell(row=row_idx, column=col).border = THIN_BORDER
 
-            elif is_holiday:
+            elif is_holiday and not recorded_work:
                 # Feiertag: alles 0, pink
                 for col in range(3, 9):
                     ws.cell(row=row_idx, column=col, value=0)
@@ -144,7 +146,7 @@ def export_excel(year: int | None = None, output_path: str | None = None) -> Pat
                 ws.cell(row=row_idx, column=5, value=0)
                 ws.cell(row=row_idx, column=6, value=target_hours)
                 ws.cell(row=row_idx, column=7, value=target_hours)
-                ws.cell(row=row_idx, column=8, value=0)
+                ws.cell(row=row_idx, column=8, value=-target_hours if entry.type == "FLEX" else 0)
                 for col in range(1, 14):
                     ws.cell(row=row_idx, column=col).border = THIN_BORDER
 
@@ -174,8 +176,12 @@ def export_excel(year: int | None = None, output_path: str | None = None) -> Pat
                 if entry.note:
                     ws.cell(row=row_idx, column=9, value=entry.note)
 
+                row_fill = GREY_FILL if is_weekend else PINK_FILL if is_holiday else None
                 for col in range(1, 14):
-                    ws.cell(row=row_idx, column=col).border = THIN_BORDER
+                    cell = ws.cell(row=row_idx, column=col)
+                    cell.border = THIN_BORDER
+                    if row_fill:
+                        cell.fill = row_fill
             else:
                 # Leerer Arbeitstag (noch kein Eintrag)
                 ws.cell(row=row_idx, column=5, value=default_pause)

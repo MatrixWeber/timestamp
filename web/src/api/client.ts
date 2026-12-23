@@ -38,6 +38,7 @@ export interface StampEntry {
 export interface DayInfo {
   date: string;
   weekday: string;
+  target_hours: number;
   is_holiday: boolean;
   holiday_name: string | null;
   is_weekend: boolean;

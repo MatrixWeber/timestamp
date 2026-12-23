@@ -10,6 +10,22 @@ class HolidayUnavailableError(RuntimeError):
     """Feiertage konnten nicht verlaesslich ermittelt werden."""
 
 
+def _filter_non_working_holidays(holidays: list[Holiday]) -> list[Holiday]:
+    """Entfernt den bayerischen Buß- und Bettag, der kein arbeitsfreier Feiertag ist."""
+    if (get_config("federal_state", "BY") or "BY").upper() != "BY":
+        return holidays
+
+    def is_buss_und_bettag(holiday: Holiday) -> bool:
+        normalized_name = "".join(
+            character
+            for character in holiday.name.casefold().replace("ß", "ss")
+            if character.isalnum()
+        )
+        return normalized_name == "bussundbettag"
+
+    return [holiday for holiday in holidays if not is_buss_und_bettag(holiday)]
+
+
 def fetch_holidays(year: int | None = None, *, strict: bool = False) -> list[Holiday]:
     """Holt Feiertage aus der API oder dem Cache.
 
@@ -21,7 +37,7 @@ def fetch_holidays(year: int | None = None, *, strict: bool = False) -> list[Hol
     with get_session() as session:
         cached = session.query(Holiday).filter_by(year=year).all()
         if cached:
-            return cached
+            return _filter_non_working_holidays(cached)
 
     state = get_config("federal_state", "BY")
     filter_str = get_config("holiday_filter", "")
@@ -72,7 +88,7 @@ def fetch_holidays(year: int | None = None, *, strict: bool = False) -> list[Hol
             holidays.append(holiday)
         session.commit()
 
-    return holidays
+    return _filter_non_working_holidays(holidays)
 
 
 def is_holiday(check_date: date) -> tuple[bool, str | None]:

@@ -9,11 +9,11 @@ from rich.panel import Panel
 from rich.text import Text
 from rich import box
 
-from stamp.db import Stamp
+from stamp.db import Stamp, get_config_float
 from stamp.service import (
     get_today, get_week, get_month, get_year,
     get_overtime_total, get_vacation_balance, get_missing_days,
-    is_workday,
+    get_target_hours, is_workday,
 )
 from stamp.holidays import is_holiday, get_holidays_for_year
 
@@ -189,7 +189,11 @@ def show_week(ref_date: date | None = None):
         if entry.type != "WORK":
             label = TYPE_LABELS.get(entry.type, entry.type)
             color = TYPE_COLORS.get(entry.type, "white")
-            table.add_row(day_str, "", "", "", "", "", f"[{color}]{label}[/{color}]")
+            ot_style = _overtime_style(entry.overtime)
+            ot_str = _format_hours(entry.overtime) if entry.overtime is not None else "—"
+            table.add_row(day_str, "", "", "", "", f"[{ot_style}]{ot_str}[/{ot_style}]", f"[{color}]{label}[/{color}]")
+            if entry.overtime:
+                total_overtime += entry.overtime
             continue
 
         ot_style = _overtime_style(entry.overtime)
@@ -250,28 +254,31 @@ def show_month(month: int | None = None, year: int | None = None):
     entries = get_month(month, year)
     entry_map = {e.date: e for e in entries}
     holidays = get_holidays_for_year(year)
-    target = 8.0  # Will be read from config in service
-
     total_work = 0.0
     total_target = 0.0
     total_overtime = 0.0
+    default_target = get_config_float("target_hours")
 
     for day_num in range(1, num_days + 1):
         day = date(year, month, day_num)
+        target = get_target_hours(day, default_target)
         wd = WEEKDAYS_DE[day.weekday()]
         day_str = f"{wd} {day.strftime('%d.%m.')}"
+        entry = entry_map.get(day)
+        recorded_work = bool(
+            entry and entry.type == "WORK" and (entry.stamp_in or entry.work_hours is not None)
+        )
 
         # Wochenende
-        if day.weekday() >= 5:
+        if day.weekday() >= 5 and not recorded_work:
             table.add_row(f"[dim]{day_str}[/dim]", "", "", "", "", "", "", "[dim]WE[/dim]")
             continue
 
         # Feiertag
-        if day in holidays:
+        if day in holidays and not recorded_work:
             table.add_row(day_str, "", "", "", "", "", "", f"[magenta]🎉 {holidays[day]}[/magenta]")
             continue
 
-        entry = entry_map.get(day)
         if not entry:
             if day < date.today():
                 table.add_row(f"[yellow]{day_str}[/yellow]", "—", "—", "—", "—", f"{target:.0f}", "—", "[yellow]fehlt[/yellow]")
@@ -285,9 +292,16 @@ def show_month(month: int | None = None, year: int | None = None):
         if entry.type != "WORK":
             label = TYPE_LABELS.get(entry.type, entry.type)
             color = TYPE_COLORS.get(entry.type, "white")
-            table.add_row(day_str, "", "", "", f"{target:.0f}", f"{target:.0f}", "0.00", f"[{color}]{label}[/{color}]")
+            ot_style = _overtime_style(entry.overtime)
+            ot_str = _format_hours(entry.overtime) if entry.overtime is not None else "—"
+            table.add_row(
+                day_str, "", "", "", f"{target:.0f}", f"{target:.0f}",
+                f"[{ot_style}]{ot_str}[/{ot_style}]", f"[{color}]{label}[/{color}]",
+            )
             total_work += target
             total_target += target
+            if entry.overtime:
+                total_overtime += entry.overtime
             continue
 
         ot_style = _overtime_style(entry.overtime)

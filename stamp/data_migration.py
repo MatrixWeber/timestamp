@@ -6,8 +6,8 @@ from pathlib import Path
 from openpyxl import load_workbook
 from rich.console import Console
 
-from stamp.db import init_db, get_session, Stamp, set_config
-from stamp.service import is_workday
+from stamp.db import init_db, get_session, Stamp, get_config_float, set_config
+from stamp.service import get_target_hours, is_workday
 
 console = Console()
 
@@ -60,6 +60,7 @@ def import_excel(filepath: str, year: int | None = None) -> dict:
         year = date.today().year
 
     stats = {"imported": 0, "skipped": 0, "errors": 0, "months": 0}
+    default_target_hours = get_config_float("target_hours")
 
     with get_session() as session:
         for month in range(1, 13):
@@ -128,14 +129,15 @@ def import_excel(filepath: str, year: int | None = None) -> dict:
                     # Arbeitszeit berechnen
                     work_hours = None
                     overtime = None
+                    target_hours = get_target_hours(entry_date, default_target_hours)
                     if entry_type == "WORK" and stamp_in and stamp_out:
                         dt_in = datetime.combine(entry_date, stamp_in)
                         dt_out = datetime.combine(entry_date, stamp_out)
                         work_hours = round((dt_out - dt_in).total_seconds() / 3600 - pause, 2)
-                        overtime = round(work_hours - 8.0, 2)
+                        overtime = round(work_hours - target_hours, 2)
                     elif entry_type != "WORK":
-                        work_hours = 8.0
-                        overtime = 0.0
+                        work_hours = target_hours
+                        overtime = -target_hours if entry_type == "FLEX" else 0.0
                         pause = 0.0
 
                     if existing:
@@ -149,6 +151,10 @@ def import_excel(filepath: str, year: int | None = None) -> dict:
                             changed = True
                         if entry_type != existing.type:
                             existing.type = entry_type
+                            changed = True
+                        if pause != existing.pause:
+                            changed = True
+                        if work_hours != existing.work_hours or overtime != existing.overtime:
                             changed = True
                         if note and note != existing.note:
                             existing.note = note

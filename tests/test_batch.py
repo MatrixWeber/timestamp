@@ -64,6 +64,57 @@ def test_range_filters_weekends_and_holidays_inclusively(database):
         assert session.query(db.Stamp).count() == 2
 
 
+def test_work_batch_includes_weekends_and_holidays(database):
+    data = {
+        "entry_type": "WORK",
+        "dates": [date(2026, 10, 24), date(2026, 10, 26)],
+        "stamp_in_time": time(8),
+        "stamp_out_time": time(17),
+        "pause": 30,
+    }
+
+    preview = service.preview_batch(**data)
+
+    assert preview["dates"] == data["dates"]
+    assert preview["skipped"] == []
+    result = service.save_batch(preview_token=preview["preview_token"], **data)
+    assert [entry.date for entry in result["entries"]] == data["dates"]
+
+
+def test_work_batch_does_not_require_holiday_data(database, monkeypatch):
+    monkeypatch.setattr(holidays.requests, "get", Mock(side_effect=requests.ConnectionError("offline")))
+    preview = service.preview_batch(
+        entry_type="WORK",
+        dates=[date(2028, 1, 8)],
+        stamp_in_time=time(8),
+        stamp_out_time=time(17),
+        pause=30,
+    )
+    assert preview["dates"] == [date(2028, 1, 8)]
+    assert preview["skipped"] == []
+
+
+def test_bavarian_buss_und_bettag_is_a_workday_from_cache(database):
+    with database() as session:
+        session.add(db.Holiday(date=date(2026, 11, 18), name="Buß- und Bettag", year=2026))
+        session.commit()
+
+    assert service.is_workday(date(2026, 11, 18))
+    assert date(2026, 11, 18) not in holidays.get_holidays_for_year(2026)
+
+    db.set_config("federal_state", "SN")
+
+    assert not service.is_workday(date(2026, 11, 18))
+    assert holidays.get_holidays_for_year(2026)[date(2026, 11, 18)] == "Buß- und Bettag"
+
+
+@pytest.mark.parametrize("non_workday", [date(2026, 10, 24), date(2026, 10, 26)])
+def test_edit_stamp_rejects_absence_on_weekend_and_holiday(database, non_workday):
+    with pytest.raises(ValueError, match="nur an Arbeitstagen"):
+        service.edit_stamp(non_workday, entry_type="VACATION")
+    assert service.get_day(non_workday) is None
+
+
 def test_explicit_dates_are_deduplicated_and_sorted(database):
     data = values(dates=[date(2026, 10, 21), date(2026, 10, 20), date(2026, 10, 21)])
     assert [entry.date for entry in write(data)["entries"]] == [date(2026, 10, 20), date(2026, 10, 21)]
@@ -255,6 +306,23 @@ def test_api_preview_commit_conflict_and_validation(client):
     assert client.post("/api/stamps/batch", json=data).status_code == 422
 
 
+def test_month_api_returns_date_specific_target_hours(client):
+    response = client.get("/api/month/12?year=2026")
+
+    assert response.status_code == 200
+    days = {day["date"]: day for day in response.json()["days"]}
+    assert days["2026-12-23"]["target_hours"] == 8
+    assert days["2026-12-24"]["target_hours"] == 4
+    assert days["2026-12-31"]["target_hours"] == 4
+
+
+def test_today_api_returns_target_hours(client):
+    response = client.get("/api/today")
+
+    assert response.status_code == 200
+    assert response.json()["target_hours"] == service.get_target_hours(date.today())
+
+
 def test_api_holiday_failure(client, monkeypatch):
     monkeypatch.setattr(holidays.requests, "get", Mock(side_effect=requests.ConnectionError()))
     response = client.post("/api/stamps/batch/preview", json={"type": "SICK", "dates": ["2028-01-03"]})
@@ -270,3 +338,168 @@ def test_api_database_failure_is_explicit(client, monkeypatch):
     response = client.post("/api/stamps/batch/preview", json={"type": "SICK", "dates": ["2026-10-20"]})
     assert response.status_code == 503
     assert "Datenbank" in response.json()["detail"]
+
+
+YEAR_END_TARGET_DATES = [
+    date(2026, 12, 23),
+    date(2026, 12, 24),
+    date(2026, 12, 30),
+    date(2026, 12, 31),
+    date(2027, 12, 24),
+    date(2027, 12, 31),
+]
+YEAR_END_TARGETS = {
+    day: (4 if (day.month, day.day) in {(12, 24), (12, 31)} else 8)
+    for day in YEAR_END_TARGET_DATES
+}
+
+
+@pytest.mark.parametrize("entry_type", ["WORK", "VACATION", "SICK", "FLEX", "TRAVEL"])
+def test_year_end_targets_batch(database, entry_type):
+    data = {
+        "entry_type": entry_type,
+        "dates": YEAR_END_TARGET_DATES,
+        "stamp_in_time": time(8),
+        "stamp_out_time": time(16),
+        "pause": 0,
+    }
+
+    entries = write(data)["entries"]
+
+    assert [entry.date for entry in entries] == YEAR_END_TARGET_DATES
+    for day, entry in zip(YEAR_END_TARGET_DATES, entries):
+        target = YEAR_END_TARGETS[day]
+        expected_overtime = (
+            8 - target if entry_type == "WORK"
+            else -target if entry_type == "FLEX"
+            else 0
+        )
+        assert entry.work_hours == (8 if entry_type == "WORK" else target)
+        assert entry.overtime == expected_overtime
+        persisted = service.get_day(day)
+        assert persisted.work_hours == entry.work_hours
+        assert persisted.overtime == expected_overtime
+
+
+@pytest.mark.parametrize("day, target", list(YEAR_END_TARGETS.items()))
+@pytest.mark.parametrize("entry_type", ["WORK", "VACATION", "SICK", "FLEX", "TRAVEL"])
+def test_year_end_targets_single_entry(database, day, target, entry_type):
+    entry = service.edit_stamp(
+        day,
+        stamp_in_time=time(8),
+        stamp_out_time=time(16),
+        pause=0,
+        entry_type=entry_type,
+    )
+
+    if entry_type == "WORK":
+        assert entry.work_hours == 8
+        assert entry.overtime == 8 - target
+        entry = service.set_pause(60, for_date=day)
+        assert entry.work_hours == 7
+        assert entry.overtime == 7 - target
+    else:
+        assert entry.work_hours == target
+        assert entry.overtime == (-target if entry_type == "FLEX" else 0)
+
+    persisted = service.get_day(day)
+    assert persisted.work_hours == entry.work_hours
+    assert persisted.overtime == entry.overtime
+
+
+def test_year_end_targets_api_batch(client):
+    dates = [date(2026, 12, 23), date(2026, 12, 24), date(2026, 12, 31)]
+    data = {
+        "type": "WORK",
+        "dates": [day.isoformat() for day in dates],
+        "stamp_in": "08:00",
+        "stamp_out": "16:00",
+        "pause": 0,
+    }
+
+    preview_response = client.post("/api/stamps/batch/preview", json=data)
+    assert preview_response.status_code == 200
+    preview = preview_response.json()
+
+    response = client.post(
+        "/api/stamps/batch",
+        json={**data, "preview_token": preview["preview_token"]},
+    )
+
+    assert response.status_code == 200
+    entries = {entry["date"]: entry for entry in response.json()["entries"]}
+    assert {day: entry["work_hours"] for day, entry in entries.items()} == {
+        day.isoformat(): 8 for day in dates
+    }
+    assert {day: entry["overtime"] for day, entry in entries.items()} == {
+        date(2026, 12, 23).isoformat(): 0,
+        date(2026, 12, 24).isoformat(): 4,
+        date(2026, 12, 31).isoformat(): 4,
+    }
+
+
+@pytest.mark.parametrize("entry_type", ["VACATION", "FLEX"])
+@pytest.mark.parametrize("day", [date(2026, 12, 24), date(2027, 12, 31)])
+def test_year_end_targets_absence_service(database, entry_type, day):
+    entry = service.add_absence(entry_type, day)[0]
+
+    assert entry.work_hours == 4
+    assert entry.overtime == (-4 if entry_type == "FLEX" else 0)
+
+
+def test_excel_monthly_and_yearly_summaries_use_year_end_target(database, tmp_path):
+    from openpyxl import load_workbook
+
+    from stamp.excel_export import export_excel
+
+    output = export_excel(2026, str(tmp_path / "hours.xlsx"))
+    workbook = load_workbook(output, data_only=False)
+    december = workbook["Dezember"]
+
+    assert december["G24"].value == 8
+    assert december["G25"].value == 4
+    assert december["G32"].value == 4
+    assert workbook["Übersicht"]["B13"].value.startswith("=")
+
+
+def test_excel_shows_year_end_target_for_weekend_work(database, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    from stamp import excel_export
+
+    day = date(2028, 12, 24)
+    with database() as session:
+        session.add(db.Stamp(
+            date=day,
+            stamp_in=time(8),
+            stamp_out=time(17),
+            pause=0.75,
+            work_hours=8.25,
+            overtime=4.25,
+            type="WORK",
+        ))
+        session.commit()
+
+    monkeypatch.setattr(excel_export, "get_holidays_for_year", lambda _: {})
+    output = excel_export.export_excel(2028, str(tmp_path / "weekend-hours.xlsx"))
+    december = load_workbook(output, data_only=False)["Dezember"]
+
+    assert day.weekday() >= 5
+    assert december["G25"].value == 4
+    assert december["F25"].value.endswith("E25))")
+    assert december["H25"].value == "=IF(OR(C25=\"U\",C25=\"K\",C25=\"D\"),0,F25-G25)"
+
+
+def test_year_end_targets_are_included_in_overtime_total(database, monkeypatch):
+    monkeypatch.setattr(service, "is_holiday", lambda _: (False, None))
+
+    service.edit_stamp(
+        date(2025, 12, 24),
+        stamp_in_time=time(8),
+        stamp_out_time=time(17),
+        pause=0.75,
+        entry_type="WORK",
+    )
+    service.edit_stamp(date(2025, 12, 31), entry_type="FLEX")
+
+    assert service.get_overtime_total(2025)["year"] == 0.25

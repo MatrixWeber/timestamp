@@ -69,6 +69,7 @@ def api_today():
     return DayInfo(
         date=today,
         weekday=WEEKDAYS_DE[today.weekday()],
+        target_hours=service.get_target_hours(today),
         is_holiday=holiday,
         holiday_name=hname,
         is_weekend=today.weekday() >= 5,
@@ -92,6 +93,7 @@ def api_week():
         days.append(DayInfo(
             date=day,
             weekday=WEEKDAYS_DE[day.weekday()],
+            target_hours=service.get_target_hours(day),
             is_holiday=holiday,
             holiday_name=holidays.get(day),
             is_weekend=False,
@@ -129,6 +131,7 @@ def api_month(month: int, year: int | None = None):
         days.append(DayInfo(
             date=day,
             weekday=WEEKDAYS_DE[day.weekday()],
+            target_hours=service.get_target_hours(day),
             is_holiday=holiday,
             holiday_name=holidays.get(day),
             is_weekend=day.weekday() >= 5,

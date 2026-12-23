@@ -22,10 +22,23 @@ def calculate_work_hours(stamp_in: time, stamp_out: time, pause: float) -> float
     return round(diff - pause, 2)
 
 
-def calculate_overtime(work_hours: float, target: float | None = None) -> float:
+def get_target_hours(for_date: date, default_target: float | None = None) -> float:
+    """Gibt das Tages-Soll zurück, einschließlich jährlich geltender Ausnahmen."""
+    if (for_date.month, for_date.day) in {(12, 24), (12, 31)}:
+        return 4.0
+    if default_target is None:
+        default_target = get_config_float("target_hours")
+    return default_target
+
+
+def calculate_overtime(
+    work_hours: float,
+    target: float | None = None,
+    for_date: date | None = None,
+) -> float:
     """Berechnet Überstunden (Arbeitszeit - Soll)."""
     if target is None:
-        target = get_config_float("target_hours")
+        target = get_target_hours(for_date or date.today())
     return round(work_hours - target, 2)
 
 
@@ -100,7 +113,7 @@ def stamp_out(stamp_time: time | None = None, for_date: date | None = None) -> S
         existing.work_hours = calculate_work_hours(
             existing.stamp_in, stamp_time, existing.pause
         )
-        existing.overtime = calculate_overtime(existing.work_hours)
+        existing.overtime = calculate_overtime(existing.work_hours, for_date=for_date)
         existing.updated_at = datetime.now()
         session.commit()
         session.refresh(existing)
@@ -124,7 +137,7 @@ def set_pause(minutes: float, for_date: date | None = None) -> Stamp:
             existing.work_hours = calculate_work_hours(
                 existing.stamp_in, existing.stamp_out, pause_hours
             )
-            existing.overtime = calculate_overtime(existing.work_hours)
+            existing.overtime = calculate_overtime(existing.work_hours, for_date=for_date)
         existing.updated_at = datetime.now()
         session.commit()
         session.refresh(existing)
@@ -140,6 +153,13 @@ def edit_stamp(
     note: str | None = None,
 ) -> Stamp:
     """Bearbeitet einen bestehenden oder erstellt einen neuen Eintrag."""
+    if (
+        entry_type
+        and entry_type.upper() in {"VACATION", "SICK", "FLEX", "TRAVEL"}
+        and not is_workday(for_date)
+    ):
+        raise ValueError("Abwesenheiten können nur an Arbeitstagen eingetragen werden.")
+
     with get_session() as session:
         existing = session.query(Stamp).filter_by(date=for_date).first()
         if not existing:
@@ -162,11 +182,11 @@ def edit_stamp(
             existing.work_hours = calculate_work_hours(
                 existing.stamp_in, existing.stamp_out, existing.pause
             )
-            existing.overtime = calculate_overtime(existing.work_hours)
+            existing.overtime = calculate_overtime(existing.work_hours, for_date=for_date)
         elif existing.type in ("VACATION", "SICK", "FLEX", "TRAVEL"):
-            target = get_config_float("target_hours")
+            target = get_target_hours(for_date)
             existing.work_hours = target
-            existing.overtime = 0.0
+            existing.overtime = -target if existing.type == "FLEX" else 0.0
 
         existing.updated_at = datetime.now()
         session.commit()
@@ -200,7 +220,7 @@ def add_absence(
     if absence_type not in valid_types:
         raise ValueError(f"Ungültiger Typ: {absence_type}. Erlaubt: {valid_types}")
 
-    target = get_config_float("target_hours")
+    default_target = get_config_float("target_hours")
     entries = []
     current = start_date
 
@@ -211,7 +231,7 @@ def add_absence(
                 if not existing:
                     existing = Stamp(date=current)
                     session.add(existing)
-                _apply_absence(existing, absence_type, target, note)
+                _apply_absence(existing, absence_type, get_target_hours(current, default_target), note)
                 entries.append(existing)
             current += timedelta(days=1)
         session.commit()
@@ -264,14 +284,16 @@ def _prepare_batch(
     else:
         stamp_in_time, stamp_out_time, pause = None, None, 0
 
-    holidays = {
+    holidays = {} if entry_type == "WORK" else {
         h.date: h.name
         for year in sorted({d.year for d in selected})
         for h in fetch_holidays(year, strict=True)
     }
     applicable, skipped = [], []
     for day in selected:
-        if day.weekday() >= 5 or day in holidays:
+        if entry_type == "WORK":
+            applicable.append(day)
+        elif day.weekday() >= 5 or day in holidays:
             skipped.append({
                 "date": day,
                 "reason": holidays.get(day, "Wochenende"),
@@ -338,11 +360,17 @@ def save_batch(*, preview_token: str, overwrite: bool = False, **kwargs) -> dict
                 entry.stamp_out = batch["stamp_out"]
                 entry.pause = batch["pause"]
                 entry.work_hours = calculate_work_hours(entry.stamp_in, entry.stamp_out, entry.pause)
-                entry.overtime = calculate_overtime(entry.work_hours, batch["target"])
+                entry.overtime = calculate_overtime(
+                    entry.work_hours, get_target_hours(day, batch["target"])
+                )
                 entry.note = batch["note"]
                 entry.updated_at = datetime.now()
             else:
-                _apply_absence(entry, batch["type"], batch["target"], batch["note"])
+                _apply_absence(
+                    entry, batch["type"],
+                    get_target_hours(day, batch["target"]),
+                    batch["note"],
+                )
             entries.append(entry)
         session.flush()
         # Keep the committed response independent of subsequent writers.

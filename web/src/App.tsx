@@ -120,19 +120,18 @@ function StampButton({ today, onStamp, onEdit }: {
     onClick = onEdit;
   }
 
-  let disabled = false;
-  if (today?.is_weekend) { btnLabel = 'WOCHENENDE'; disabled = true; }
-  if (today?.is_holiday) { btnLabel = 'FEIERTAG'; disabled = true; }
-
   return (
     <div className="stamp-section">
       <div className="stamp-clock">
         {hh}:{mm}<span className="stamp-clock-seconds">:{ss}</span>
       </div>
-      <button className={btnClass} onClick={disabled ? undefined : onClick} disabled={disabled}>
+      <button className={btnClass} onClick={onClick}>
         {btnLabel}
       </button>
       <div className="stamp-status">
+        {(today?.is_weekend || today?.is_holiday) && (
+          <div>{today.is_holiday ? today.holiday_name || 'Feiertag' : 'Wochenende'} · Arbeitszeit kann erfasst werden</div>
+        )}
         {stamp?.stamp_in && (
           <>Kommen: <strong>{fmtTime(stamp.stamp_in)}</strong></>
         )}
@@ -208,7 +207,7 @@ function WeekTable({ days, totalWork, totalOt, onEditDay, onDeleteDay }: {
             if (isToday(d.date)) rowClass += ' row-today';
 
             const badge = s && s.type !== 'WORK' ? typeBadge(s.type) : null;
-            const clickable = !d.is_weekend && !d.is_holiday && !!onEditDay;
+            const clickable = !!onEditDay;
 
             return (
               <tr key={d.date} className={`${rowClass} ${clickable ? 'row-clickable' : ''}`}
@@ -268,7 +267,9 @@ function RowEditModal({ day, onSave, onCancel, onDelete }: {
   const [outTime, setOutTime] = useState(s?.stamp_out?.substring(0, 5) || '');
   const [pause, setPause] = useState(s ? String(Math.round(s.pause * 60)) : '45');
   const [note, setNote] = useState(s?.note || '');
-  const [entryType, setEntryType] = useState(s?.type || 'WORK');
+  const isWorkday = !day.is_weekend && !day.is_holiday;
+  const initialType = s?.type && (isWorkday || s.type === 'WORK') ? s.type : 'WORK';
+  const [entryType, setEntryType] = useState(initialType);
 
   return (
     <div className="modal-overlay" onClick={onCancel}>
@@ -280,9 +281,11 @@ function RowEditModal({ day, onSave, onCancel, onDelete }: {
           <label>
             <span>Typ</span>
             <select value={entryType} onChange={e => setEntryType(e.target.value)}>
-              {ENTRY_TYPES.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              {ENTRY_TYPES.filter(o => isWorkday || o.value === 'WORK' || o.value === s?.type)
+                .map(o => <option key={o.value} value={o.value} disabled={!isWorkday && o.value !== 'WORK'}>{o.label}</option>)}
             </select>
           </label>
+          {!isWorkday && <p className="batch-hint">An Wochenenden und Feiertagen ist nur Arbeitszeit zulässig.</p>}
           {entryType === 'WORK' && (
             <>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -314,7 +317,7 @@ function RowEditModal({ day, onSave, onCancel, onDelete }: {
             </button>
           )}
           <button className="btn" onClick={onCancel}>Abbrechen</button>
-          <button className="btn btn-accent" onClick={() => {
+          <button className="btn btn-accent" disabled={!isWorkday && entryType !== 'WORK'} onClick={() => {
             if (entryType !== 'WORK') {
               onSave(day.date, { type: entryType, note: note });
             } else {
@@ -388,15 +391,14 @@ function MonthTable({ data, onEditDay, onDeleteDay, selecting, selectedDates, on
             else if (!s && !d.is_weekend && !d.is_holiday && new Date(d.date) < new Date()) rowClass = 'row-missing';
             if (isToday(d.date)) rowClass += ' row-today';
 
-            const clickable = !d.is_weekend && !d.is_holiday;
             const badge = s && s.type !== 'WORK' ? typeBadge(s.type) : null;
 
             return (
-              <tr key={d.date} className={`${rowClass} ${clickable ? 'row-clickable' : ''} ${selecting && selectedDates.has(d.date) ? 'row-selected' : ''}`}
-                  onClick={clickable ? () => selecting ? onToggleDate(d.date) : setEditingDay(d) : undefined}>
+              <tr key={d.date} className={`${rowClass} row-clickable ${selecting && selectedDates.has(d.date) ? 'row-selected' : ''}`}
+                  onClick={() => selecting ? onToggleDate(d.date) : setEditingDay(d)}>
                 {selecting && <td>
                   <input type="checkbox" aria-label={`${d.date.split('-').reverse().join('.')} auswählen`}
-                         disabled={!clickable} checked={selectedDates.has(d.date)}
+                         checked={selectedDates.has(d.date)}
                          onClick={event => event.stopPropagation()} onChange={() => onToggleDate(d.date)} />
                 </td>}
                 <td>{d.weekday.substring(0, 2)} {fmtDate(d.date)}</td>
@@ -404,7 +406,7 @@ function MonthTable({ data, onEditDay, onDeleteDay, selecting, selectedDates, on
                 <td>{s?.type === 'WORK' ? fmtTime(s.stamp_out) : ''}</td>
                 <td>{s?.type === 'WORK' && s.pause ? `${(s.pause * 60).toFixed(0)}m` : ''}</td>
                 <td>{s?.work_hours != null ? s.work_hours.toFixed(2) : ''}</td>
-                <td>{!d.is_weekend && !d.is_holiday ? '8' : ''}</td>
+                <td>{!d.is_weekend && !d.is_holiday ? d.target_hours : ''}</td>
                 <td className={s?.overtime != null ? (s.overtime >= 0 ? 'positive' : 'negative') : ''}>
                   {s?.overtime != null ? fmtHours(s.overtime) : ''}
                 </td>

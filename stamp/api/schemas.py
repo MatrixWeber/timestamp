@@ -73,6 +73,7 @@ class ConfigEntry(BaseModel):
 class DayInfo(BaseModel):
     date: date
     weekday: str
+    target_hours: float
     is_holiday: bool
     holiday_name: Optional[str] = None
     is_weekend: bool
